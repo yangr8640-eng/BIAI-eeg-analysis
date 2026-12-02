@@ -1,4 +1,4 @@
-"""Temporary-firmware serial EEG log tools."""
+"""Temporary-firmware serial EEG tools: offline logs and a live window."""
 
 from .parser import analyze_log, analyze_text
 from .plot import save_plot
