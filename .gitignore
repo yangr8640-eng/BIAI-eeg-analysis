@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# Captures, logs, and generated plots. Do not commit session data.
+*.log
+*.png
+*.jpg
+*.jpeg
+*.svg
+*.pdf
+*.npz
+*.npy
+*.txt
+!requirements.txt
+captures/
+docs-incoming/
