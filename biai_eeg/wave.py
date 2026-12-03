@@ -1,8 +1,10 @@
-"""Map a raw-code window onto a scrolling waveform.
+"""Map a raw-code window onto a scrolling waveform in estimated microvolts.
 
-The vertical range stays fixed at ±2500 so the clip rails stay on screen
-even when the trace is near zero. Positive rail is +2047. Negative rail is
--2048. Values are raw codes, not microvolts.
+Callers pass raw counts. This module converts them with the shared
+electrode-side estimate before placing the trace. The vertical range stays
+fixed at the estimate of ±2500 counts, so the clip rails stay on screen
+even when the trace is near zero. Both rails are the estimate of ±2047
+counts (the clipping threshold), not a calibrated voltage.
 """
 
 from __future__ import annotations
@@ -12,10 +14,14 @@ from dataclasses import dataclass
 import numpy as np
 
 from .parser import FS
+from .scale import counts_to_estimated_uv
 
-Y_LIMIT = 2500.0
-RAIL_POS = 2047.0
-RAIL_NEG = -2048.0
+# View limits in raw counts. The drawn coordinates are the estimate of these.
+COUNT_Y_LIMIT = 2500.0
+COUNT_RAIL = 2047.0
+Y_LIMIT = float(counts_to_estimated_uv(COUNT_Y_LIMIT))
+RAIL_POS = float(counts_to_estimated_uv(COUNT_RAIL))
+RAIL_NEG = float(counts_to_estimated_uv(-COUNT_RAIL))
 MARGIN_LEFT = 58
 MARGIN_RIGHT = 16
 MARGIN_TOP = 12
@@ -58,6 +64,18 @@ def decimate_minmax(values: np.ndarray, max_points: int) -> np.ndarray:
     return np.asarray(kept, dtype=int)
 
 
+def rail_tick_label(counts: float) -> str:
+    """Rounded estimated microvolts for one axis tick.
+
+    The rounding is for the label (about ±450 at ±2047 counts). It is not
+    a second conversion coefficient.
+    """
+    rounded = int(round(float(counts_to_estimated_uv(counts))))
+    if rounded > 0:
+        return f"+{rounded}"
+    return str(rounded)
+
+
 def build_wave(
     samples: np.ndarray,
     capacity: int,
@@ -65,7 +83,11 @@ def build_wave(
     height: int,
     fs: int = FS,
 ) -> WaveGeometry:
-    """Place samples in a window of ``capacity`` points, newest at the right."""
+    """Place raw-count samples in a window of ``capacity`` points, newest at the right.
+
+    The returned coordinates are estimated microvolts, using the same
+    uncalibrated scale as the offline plot.
+    """
     plot_left = MARGIN_LEFT
     plot_top = MARGIN_TOP
     plot_width = max(1, int(width) - MARGIN_LEFT - MARGIN_RIGHT)
@@ -74,7 +96,7 @@ def build_wave(
     rail_neg_y = _y(RAIL_NEG, plot_top, plot_height)
     zero_y = _y(0.0, plot_top, plot_height)
     ticks = _time_ticks(capacity, fs, plot_left, plot_width)
-    values = np.asarray(samples, dtype=np.float64)
+    values = counts_to_estimated_uv(np.asarray(samples, dtype=np.float64))
     if values.size == 0:
         empty = np.array([], dtype=np.float64)
         return WaveGeometry(

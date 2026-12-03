@@ -663,11 +663,16 @@ class PlotAndCliTests(unittest.TestCase):
         self.assertIn("--csv", readme)
         self.assertIn("未标定", readme)
         self.assertIn("65.1", readme)
-        self.assertIn("纵轴是原始码值，没有换成微伏", readme)
+        self.assertIn("大约 0.22 微伏/点，估算", readme)
+        self.assertIn("假设", readme)
+        self.assertIn("大约 ±450 微伏", readme)
+        self.assertNotIn("纵轴是原始码值，没有换成微伏", readme)
         gui = (ROOT / "biai_eeg" / "gui.py").read_text(encoding="utf-8")
-        self.assertIn("波形（原始码值）", gui)
-        self.assertIn("+2047", gui)
-        self.assertNotIn("估算微伏", gui)
+        self.assertIn("估算微伏（假设，未标定）", gui)
+        self.assertIn("大约 {estimated_uv_per_count():.2f} 微伏/点，估算", gui)
+        self.assertNotIn("+2047", gui)
+        self.assertNotIn("-2048", gui)
+        self.assertNotIn("0.2197", gui)
 
 
 class ScaleAndExportTests(unittest.TestCase):

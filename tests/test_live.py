@@ -28,7 +28,16 @@ from biai_eeg.serial_link import (
     sort_ports,
 )
 from biai_eeg.stream import StreamDecoder, encode_frame
-from biai_eeg.wave import RAIL_NEG, RAIL_POS, Y_LIMIT, build_wave, decimate_minmax
+from biai_eeg.scale import counts_to_estimated_uv, estimated_uv_per_count
+from biai_eeg.wave import (
+    COUNT_RAIL,
+    RAIL_NEG,
+    RAIL_POS,
+    Y_LIMIT,
+    build_wave,
+    decimate_minmax,
+    rail_tick_label,
+)
 
 KNOWN_SHORT_Q200 = bytes.fromhex("a55a000a1001000003e8010001c81371")
 
@@ -330,14 +339,23 @@ class WaveTests(unittest.TestCase):
         self.assertLess(geom.rail_neg_y, bottom)
         self.assertGreater(geom.rail_pos_y - top, 0.05 * geom.plot_height)
         self.assertGreater(bottom - geom.rail_neg_y, 0.05 * geom.plot_height)
-        self.assertEqual(RAIL_POS, 2047.0)
-        self.assertEqual(RAIL_NEG, -2048.0)
-        self.assertGreater(Y_LIMIT, 2048)
+        self.assertEqual(COUNT_RAIL, 2047.0)
+        self.assertAlmostEqual(RAIL_POS, float(counts_to_estimated_uv(2047)))
+        self.assertAlmostEqual(RAIL_NEG, float(counts_to_estimated_uv(-2047)))
+        self.assertAlmostEqual(Y_LIMIT, float(counts_to_estimated_uv(2500)))
+        self.assertGreater(Y_LIMIT, RAIL_POS)
+        self.assertLess(RAIL_POS, 500)
+        self.assertEqual(rail_tick_label(2047), "+450")
+        self.assertEqual(rail_tick_label(-2047), "-450")
+        self.assertEqual(
+            f"大约 {estimated_uv_per_count():.2f} 微伏/点，估算",
+            "大约 0.22 微伏/点，估算",
+        )
 
     def test_spike_at_the_rail_is_kept(self):
         samples = np.zeros(2000, dtype=np.float64)
         samples[100] = 2047
-        samples[180] = -2048
+        samples[180] = -2047
         geom = build_wave(samples, 2048, 900, 400)
         self.assertTrue(any(abs(y - geom.rail_pos_y) < 1.0 for y in geom.ys))
         self.assertTrue(any(abs(y - geom.rail_neg_y) < 1.0 for y in geom.ys))
@@ -465,8 +483,14 @@ class GuiTests(unittest.TestCase):
             self.assertIn("未贴合", window.quality_legend.cget("text"))
             self.assertNotIn("已戴好", window.quality_legend.cget("text"))
             texts = _canvas_text(window)
-            self.assertIn("+2047", texts)
-            self.assertIn("-2048", texts)
+            self.assertIn(rail_tick_label(2047), texts)
+            self.assertIn(rail_tick_label(-2047), texts)
+            self.assertNotIn("+2047", texts)
+            self.assertNotIn("-2048", texts)
+            self.assertEqual(window.wave_scale.cget("text"), "大约 0.22 微伏/点，估算")
+            self.assertIn("假设", window.wave_title.cget("text"))
+            self.assertIn("未标定", window.wave_title.cget("text"))
+            self.assertIn("估算微伏", window.wave_title.cget("text"))
             self.assertEqual(len(window.canvas.find_withtag("rail")), 2)
 
             window.session.feed(quality_frame(0, 25))

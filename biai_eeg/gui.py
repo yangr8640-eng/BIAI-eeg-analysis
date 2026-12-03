@@ -1,4 +1,8 @@
-"""Desktop window: pick a serial port, then watch quality and the raw waveform.
+"""Desktop window: pick a serial port, then watch quality and the waveform.
+
+The waveform axis is the shared estimated microvolt scale. It is labeled as
+an assumption, not a calibration. Samples in the session stay raw counts.
+"""
 
 Strings are Simplified Chinese. The port is opened at 115200 8N1 and only
 read. Nothing is written to the device.
@@ -14,10 +18,11 @@ from tkinter import ttk
 
 from .demo_stream import demo_bytes
 from .live import CONNECTED, DEMO, DISCONNECTED, ERROR, LiveSession, LiveSnapshot
-from .parser import CLIP_ABS, FS
+from .parser import FS
 from .quality_style import LEGEND
+from .scale import estimated_uv_per_count
 from .serial_link import SerialLink, explain_open_error, list_serial_ports
-from .wave import build_wave
+from .wave import COUNT_RAIL, build_wave, rail_tick_label
 
 BG = "#f4f6fa"
 CARD = "#ffffff"
@@ -216,7 +221,7 @@ class LiveWindow:
         tk.Label(heading, text="串口脑电", bg=BG, fg=INK, font=self.title_font).pack(anchor="w")
         tk.Label(
             heading,
-            text="连接眼镜后查看信号质量和原始波形。",
+            text="连接眼镜后查看信号质量和估算微伏波形。",
             bg=BG,
             fg=MUTED,
             font=self.font,
@@ -312,7 +317,18 @@ class LiveWindow:
         wave_card.grid_rowconfigure(1, weight=1)
         header = tk.Frame(wave_card, bg=CARD)
         header.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 0))
-        tk.Label(header, text="波形（原始码值）", bg=CARD, fg=INK, font=self.section_font).pack(side="left")
+        self.wave_title = tk.Label(
+            header, text="估算微伏（假设，未标定）", bg=CARD, fg=INK, font=self.section_font,
+        )
+        self.wave_title.pack(side="left")
+        self.wave_scale = tk.Label(
+            header,
+            text=f"大约 {estimated_uv_per_count():.2f} 微伏/点，估算",
+            bg=CARD,
+            fg=MUTED,
+            font=self.small_font,
+        )
+        self.wave_scale.pack(side="left", padx=(12, 0))
         self.wave_note = tk.Label(header, text="", bg=CARD, fg=MUTED, font=self.small_font)
         self.wave_note.pack(side="left", padx=(12, 0))
         tk.Label(header, text="最近 4 秒", bg=CARD, fg=MUTED, font=self.small_font).pack(side="right")
@@ -499,8 +515,14 @@ class LiveWindow:
             x0, geom.rail_neg_y, x1, geom.rail_neg_y,
             fill=RAIL, dash=(5, 3), tags=("dyn", "rail"),
         )
-        canvas.create_text(x0 - 8, geom.rail_pos_y, text="+2047", anchor="e", fill=RAIL, font=self.small_font, tags="dyn")
-        canvas.create_text(x0 - 8, geom.rail_neg_y, text="-2048", anchor="e", fill=RAIL, font=self.small_font, tags="dyn")
+        canvas.create_text(
+            x0 - 8, geom.rail_pos_y, text=rail_tick_label(COUNT_RAIL),
+            anchor="e", fill=RAIL, font=self.small_font, tags="dyn",
+        )
+        canvas.create_text(
+            x0 - 8, geom.rail_neg_y, text=rail_tick_label(-COUNT_RAIL),
+            anchor="e", fill=RAIL, font=self.small_font, tags="dyn",
+        )
         canvas.create_text(x0 - 8, geom.zero_y, text="0", anchor="e", fill=MUTED, font=self.small_font, tags="dyn")
         for x, label in geom.ticks:
             canvas.create_text(x, y_base + 4, text=label, anchor="n", fill=MUTED, font=self.small_font, tags="dyn")
@@ -518,7 +540,7 @@ class LiveWindow:
             canvas.create_text(
                 x0 + geom.plot_width / 2,
                 geom.plot_top + geom.plot_height / 2,
-                text="连接后显示原始波形",
+                text="连接后显示估算波形",
                 fill=MUTED,
                 font=self.font,
                 tags="dyn",
