@@ -1,4 +1,9 @@
-"""One PNG: quality bars, waveform with ±2047 rails, spectrum markers."""
+"""One PNG: quality bars, estimated-µV waveform, spectrum markers.
+
+The waveform axis is an uncalibrated estimate. Clip rails are the raw-count
+threshold (|count| >= 2047) drawn at that estimate. The spectrum is still
+computed from raw counts.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.patches import Patch
 
 from .parser import CLIP_ABS, FS, Analysis, concat_samples
+from .scale import counts_to_estimated_uv
 from .spectrum import BAND_HI, MARKER_HZ, compute_spectrum
 from .summary import quality_spans
 
@@ -44,17 +50,19 @@ _INK = "#263238"
 
 _LABELS_ZH = {
     "quality": "信号质量",
-    "waveform": "波形（原始码值）",
+    "waveform": "估算微伏（未标定）",
+    "wave_note": "估算，未标定：码值 * (1.8/4096) / 2000 * 1e6",
     "spectrum": "频谱",
     "time": "时间（秒）",
     "freq": "频率（Hz）",
-    "psd": "功率谱（dB）",
-    "rail": "±2047 削顶线",
+    "psd": "功率谱（dB，按码值）",
+    "rail": "削顶（|码值|≥2047）",
     "q0": "0 无噪声",
     "q200": "200 未贴合或通路断开",
     "qother": "其他质量值",
     "flat": "近乎平坦",
     "subtitle": "日志 {dur:.1f} 秒，削顶 {clip} 点，平坦包 {flat}",
+    "subtitle_peak": "日志 {dur:.1f} 秒，削顶 {clip} 点，平坦包 {flat}，峰值约 {peak} 微伏（估算）",
     "no_quality": "没有 CRC 通过的质量包",
     "no_wave": "没有 CRC 通过的波形",
     "no_spectrum": "样本不足，未画频谱",
@@ -62,17 +70,19 @@ _LABELS_ZH = {
 }
 _LABELS_EN = {
     "quality": "Signal quality",
-    "waveform": "Waveform (raw code)",
+    "waveform": "Estimated uV (not calibrated)",
+    "wave_note": "Estimate, not calibrated: count * (1.8/4096) / 2000 * 1e6",
     "spectrum": "Spectrum",
     "time": "Time (s)",
     "freq": "Frequency (Hz)",
-    "psd": "PSD (dB)",
-    "rail": "±2047 clip level",
+    "psd": "PSD (dB, raw counts)",
+    "rail": "clip (|count| >= 2047)",
     "q0": "0 = no noise reported",
     "q200": "200 = off-skin or open path",
     "qother": "other quality",
     "flat": "nearly flat",
     "subtitle": "{dur:.1f} s, clipped samples {clip}, flat packets {flat}",
+    "subtitle_peak": "{dur:.1f} s, clipped samples {clip}, flat packets {flat}, peak about {peak} uV (estimate)",
     "no_quality": "No CRC-ok quality",
     "no_wave": "No CRC-ok waveform",
     "no_spectrum": "Not enough samples for a spectrum",
@@ -143,12 +153,14 @@ def build_figure(analysis: Analysis):
 def _draw_quality(axis, analysis: Analysis, labels: dict[str, str], font) -> None:
     n_clip = int(sum(pkt.n_clip for pkt in analysis.raw_packets))
     n_flat = int(sum(1 for pkt in analysis.raw_packets if pkt.flat))
-    _set_text(
-        axis.set_title,
-        labels["subtitle"].format(dur=analysis.log_duration_s, clip=n_clip, flat=n_flat),
-        font,
-        11,
-    )
+    fields = {"dur": analysis.log_duration_s, "clip": n_clip, "flat": n_flat}
+    if analysis.raw_packets:
+        peak = max(float(np.max(np.abs(pkt.samples))) for pkt in analysis.raw_packets)
+        fields["peak"] = f"{float(counts_to_estimated_uv(peak)):.0f}"
+        subtitle = labels["subtitle_peak"].format(**fields)
+    else:
+        subtitle = labels["subtitle"].format(**fields)
+    _set_text(axis.set_title, subtitle, font, 11)
     _set_text(axis.set_ylabel, labels["quality"], font, 10)
     spans = quality_spans(analysis)
     if not spans:
@@ -208,6 +220,7 @@ def _draw_quality(axis, analysis: Analysis, labels: dict[str, str], font) -> Non
 
 
 def _draw_waveform(axis, analysis: Analysis, labels: dict[str, str], font) -> None:
+    _set_text(axis.set_title, labels["wave_note"], font, 10)
     _set_text(axis.set_ylabel, labels["waveform"], font, 10)
     _set_text(axis.set_xlabel, labels["time"], font, 10)
     normal_t, normal_x = _decimate(*_packet_series(analysis, want_flat=False))
@@ -216,14 +229,16 @@ def _draw_waveform(axis, analysis: Analysis, labels: dict[str, str], font) -> No
         axis.plot(normal_t, normal_x, color=_WAVE, lw=0.6, zorder=2)
     if flat_x.size:
         axis.plot(flat_t, flat_x, color=_FLAT, lw=0.8, zorder=2, label=labels["flat"])
-    axis.axhline(CLIP_ABS, color=_RAIL, ls="--", lw=0.9, zorder=3, label=labels["rail"])
-    axis.axhline(-CLIP_ABS, color=_RAIL, ls="--", lw=0.9, zorder=3)
+    rail = float(counts_to_estimated_uv(CLIP_ABS))
+    axis.axhline(rail, color=_RAIL, ls="--", lw=0.9, zorder=3, label=labels["rail"])
+    axis.axhline(-rail, color=_RAIL, ls="--", lw=0.9, zorder=3)
     if analysis.raw_packets:
         peak = max(float(np.max(np.abs(pkt.samples))) for pkt in analysis.raw_packets)
-        limit = max(2500.0, peak * 1.05)
+        limit_counts = max(2500.0, peak * 1.05)
     else:
-        limit = 2500.0
+        limit_counts = 2500.0
         _center_text(axis, labels["no_wave"], font)
+    limit = float(counts_to_estimated_uv(limit_counts))
     axis.set_ylim(-limit, limit)
     axis.grid(True, color="#eceff1", lw=0.6)
     _legend(axis, font)
@@ -280,7 +295,7 @@ def _packet_series(analysis: Analysis, want_flat: bool) -> tuple[np.ndarray, np.
             values.append(np.array([np.nan]))
         sample_t = (pkt.ts - analysis.t0) + (np.arange(pkt.samples.size, dtype=float) / FS)
         times.append(sample_t)
-        values.append(np.asarray(pkt.samples, dtype=float))
+        values.append(counts_to_estimated_uv(pkt.samples))
     if not times:
         return np.array([]), np.array([])
     return np.concatenate(times), np.concatenate(values)

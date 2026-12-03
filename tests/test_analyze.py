@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import binascii
+import csv
 import re
 import subprocess
 import sys
@@ -16,8 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from biai_eeg.export import export_samples_csv
 from biai_eeg.parser import analyze_log, analyze_text
 from biai_eeg.plot import build_figure, find_cjk_font
+from biai_eeg.scale import counts_to_estimated_uv, estimated_uv_per_count
 from biai_eeg.spectrum import compute_spectrum
 from biai_eeg.summary import format_summary
 
@@ -235,9 +238,37 @@ class ParserTests(unittest.TestCase):
 
     def test_samples_stay_in_raw_codes(self):
         samples = np.full(256, 1000, dtype=np.int16)
-        result = analyze_text(log_line("00:00:00.000", raw_frame(0, samples)))
+        frame = raw_frame(0, samples)
+        self.assertEqual(len(frame), 526)
+        self.assertEqual(int.from_bytes(frame[2:4], "big"), 520)
+        self.assertEqual(frame[4], 0x11)
+        result = analyze_text(log_line("00:00:00.000", frame))
         self.assertEqual(int(result.raw_packets[0].samples[0]), 1000)
         self.assertNotAlmostEqual(float(result.raw_packets[0].samples[0]), 1000 * 0.2197, places=3)
+        self.assertNotAlmostEqual(
+            float(result.raw_packets[0].samples[0]),
+            counts_to_estimated_uv(1000),
+            places=3,
+        )
+
+    def test_quality_seq_84_is_not_a_66_sample_header(self):
+        first = quality_frame(0, 26, seq=0x84)
+        second = quality_frame(1000, 0, seq=2)
+        line = log_line("00:00:00.000", first + second)
+        self.assertIn("10 84", line)
+        result = analyze_text(line)
+        self.assertEqual([item.quality for item in result.qualities], [26, 0])
+        self.assertEqual(result.raw_packets, [])
+        self.assertEqual(result.n_crc_fail, 0)
+
+    def test_bare_10_84_block_is_not_a_waveform(self):
+        body = bytes((0x10, 0x84)) + b"\x00\x64" * 66
+        self.assertEqual(len(body), 134)
+        text = "[00:00:00.000]收←◆" + body.hex(" ")
+        result = analyze_text(text)
+        self.assertEqual(result.n_serial_lines, 1)
+        self.assertEqual(result.raw_packets, [])
+        self.assertEqual(result.qualities, [])
 
     def test_clip_counts_abs_at_least_2047(self):
         samples = np.zeros(256, dtype=np.int16)
@@ -377,6 +408,10 @@ class ParserTests(unittest.TestCase):
         self.assertIn("32 Hz 附近", summary)
         self.assertIn("50 Hz 附近", summary)
         self.assertIn("100 Hz 附近", summary)
+        self.assertIn("估算微伏（未标定）", summary)
+        self.assertIn("约 0.22 微伏/码", summary)
+        self.assertIn("波形峰值：|码值| 2047", summary)
+        self.assertIn("仍按原始码值计算", summary)
         self.assertNotIn("241", summary)
         self.assertNotIn("219", summary)
         self.assertNotIn("0.2197", summary)
@@ -470,8 +505,42 @@ class PlotAndCliTests(unittest.TestCase):
             ydata = np.asarray(line.get_ydata(), dtype=float)
             if ydata.size >= 2 and np.allclose(ydata, ydata[0]):
                 rails.append(float(ydata[0]))
-        self.assertTrue(any(np.isclose(level, 2047) for level in rails))
-        self.assertTrue(any(np.isclose(level, -2047) for level in rails))
+        rail = float(counts_to_estimated_uv(2047))
+        self.assertTrue(any(np.isclose(level, rail) for level in rails))
+        self.assertTrue(any(np.isclose(level, -rail) for level in rails))
+        self.assertFalse(any(np.isclose(level, 2047) or np.isclose(level, -2047) for level in rails))
+        self.assertTrue(any("Estimated uV" in item for item in texts))
+        self.assertTrue(any("not calibrated" in item for item in texts))
+        self.assertTrue(any("1.8/4096" in item for item in texts))
+        self.assertNotIn("0.2197", "\n".join(texts))
+        series = []
+        for line in wave_axis.lines:
+            ydata = np.asarray(line.get_ydata(), dtype=float)
+            if ydata.size > 10:
+                series.append(ydata)
+        raw_peak = max(float(np.max(np.abs(pkt.samples))) for pkt in analysis.raw_packets)
+        drawn_peak = max(float(np.nanmax(np.abs(values))) for values in series)
+        self.assertAlmostEqual(drawn_peak, float(counts_to_estimated_uv(raw_peak)), places=5)
+        self.assertGreater(raw_peak, 100)
+        self.assertLess(drawn_peak, raw_peak / 2)
+        spectrum = compute_spectrum(np.concatenate([pkt.samples for pkt in analysis.raw_packets]))
+        self.assertIsNotNone(spectrum)
+        mask = spectrum.freqs <= 120
+        expected = 10.0 * np.log10(np.maximum(spectrum.psd[mask], 1e-30))
+        plotted = None
+        for line in spec_axis.lines:
+            ydata = np.asarray(line.get_ydata(), dtype=float)
+            if ydata.size > 10:
+                plotted = ydata
+                break
+        self.assertIsNotNone(plotted)
+        self.assertTrue(np.allclose(plotted, expected))
+        scaled = counts_to_estimated_uv(
+            np.concatenate([pkt.samples for pkt in analysis.raw_packets])
+        )
+        scaled_spectrum = compute_spectrum(scaled)
+        scaled_db = 10.0 * np.log10(np.maximum(scaled_spectrum.psd[mask], 1e-30))
+        self.assertFalse(np.allclose(plotted, scaled_db, atol=1e-3))
         left, right = wave_axis.get_xlim()
         self.assertLess(left, 1.0)
         self.assertLess(right, 30.0)
@@ -486,6 +555,8 @@ class PlotAndCliTests(unittest.TestCase):
         finally:
             plot_mod.find_cjk_font = original
         self.assertTrue(any("信号质量" in item for item in texts))
+        self.assertTrue(any("估算微伏（未标定）" in item for item in texts))
+        self.assertTrue(any("1.8/4096" in item for item in texts))
         self.assertTrue(any("没有 CRC 通过的波形" in item for item in texts))
 
     def test_cli_writes_summary_and_plot(self):
@@ -510,9 +581,12 @@ class PlotAndCliTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("质量 0：出现", proc.stdout)
             self.assertIn("削顶", proc.stdout)
+            self.assertIn("估算微伏", proc.stdout)
+            self.assertNotIn("0.2197", proc.stdout)
             png = folder / "demo_eeg.png"
             self.assertTrue(png.is_file())
             self.assertGreater(png.stat().st_size, 1000)
+            self.assertFalse((folder / "demo_samples.csv").is_file())
             missing = subprocess.run(
                 [sys.executable, str(ROOT / "analyze.py"), str(folder / "missing.txt")],
                 capture_output=True,
@@ -580,8 +654,127 @@ class PlotAndCliTests(unittest.TestCase):
                     f"{path.name}:{line_no}",
                 )
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
-        for phrase in ("__pycache__", ".venv", "venv/", "*.png", "*.txt", "docs-incoming"):
+        for phrase in ("__pycache__", ".venv", "venv/", "*.png", "*.txt", "*.csv", "docs-incoming"):
             self.assertIn(phrase, gitignore)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("估算微伏 = 原始码值 * (1.8 / 4096) / 2000 * 1e6", readme)
+        self.assertIn("10 84", readme)
+        self.assertIn("526", readme)
+        self.assertIn("--csv", readme)
+        self.assertIn("未标定", readme)
+        self.assertIn("65.1", readme)
+        self.assertIn("纵轴是原始码值，没有换成微伏", readme)
+        gui = (ROOT / "biai_eeg" / "gui.py").read_text(encoding="utf-8")
+        self.assertIn("波形（原始码值）", gui)
+        self.assertIn("+2047", gui)
+        self.assertNotIn("估算微伏", gui)
+
+
+class ScaleAndExportTests(unittest.TestCase):
+    def test_formula_divides_by_gain_and_reports_microvolts(self):
+        factor = (1.8 / 4096) / 2000 * 1e6
+        self.assertAlmostEqual(estimated_uv_per_count(), factor)
+        self.assertEqual(f"{estimated_uv_per_count():.2f}", "0.22")
+        self.assertEqual(counts_to_estimated_uv(0), 0.0)
+        self.assertAlmostEqual(counts_to_estimated_uv(4096), (1.8 / 2000) * 1e6)
+        amplified_volts = 1000 * 1.8 / 4096
+        estimated = counts_to_estimated_uv(1000)
+        self.assertNotAlmostEqual(estimated, amplified_volts, places=3)
+        self.assertAlmostEqual(estimated, amplified_volts / 2000 * 1e6)
+        self.assertAlmostEqual(counts_to_estimated_uv(-2048), -counts_to_estimated_uv(2048))
+        values = counts_to_estimated_uv(np.array([0.0, 1000.0, np.nan]))
+        self.assertTrue(np.isnan(values[2]))
+        self.assertAlmostEqual(float(values[1]), estimated)
+        source = (ROOT / "biai_eeg" / "scale.py").read_text(encoding="utf-8")
+        self.assertNotIn("0.2197", source)
+        export_source = (ROOT / "biai_eeg" / "export.py").read_text(encoding="utf-8")
+        self.assertNotIn("time.time", export_source)
+
+    def test_csv_uses_log_time_and_keeps_raw_counts(self):
+        samples = np.full(256, 1000, dtype=np.int16)
+        text = join_lines(
+            [
+                log_line("09:15:01.230", quality_frame(0, 0)),
+                log_line("09:15:01.730", raw_frame(500, samples)),
+                log_line("09:15:02.230", raw_frame(1000, np.full(256, -8, dtype=np.int16), seq=2)),
+            ]
+        )
+        analysis = analyze_text(text)
+        self.assertEqual(int(analysis.raw_packets[0].samples[0]), 1000)
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "samples.csv"
+            export_samples_csv(analysis, csv_path)
+            with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.reader(handle))
+        self.assertEqual(
+            rows[0],
+            ["日志时间", "相对秒", "包序号", "点序号", "原始码值", "估算微伏"],
+        )
+        self.assertEqual(len(rows), 1 + 512)
+        self.assertEqual(rows[1][0], "09:15:01.730000")
+        self.assertEqual(rows[2][0], "09:15:01.731953")
+        self.assertEqual(rows[1][2], "0")
+        self.assertEqual(rows[1][3], "0")
+        self.assertEqual(rows[1][4], "1000")
+        self.assertAlmostEqual(float(rows[1][5]), counts_to_estimated_uv(1000), places=5)
+        self.assertAlmostEqual(float(rows[2][1]) - float(rows[1][1]), 1 / 512, places=6)
+        self.assertAlmostEqual(float(rows[1][1]), 0.5, places=6)
+        self.assertEqual(rows[257][2], "1")
+        self.assertEqual(rows[257][3], "0")
+        self.assertEqual(rows[257][4], "-8")
+        self.assertEqual(rows[257][0], "09:15:02.230000")
+        self.assertNotIn("0.2197", rows[0])
+
+    def test_csv_timestamp_crosses_midnight_from_the_log(self):
+        samples = np.full(256, 1, dtype=np.int16)
+        analysis = analyze_text(log_line("23:59:59.800", raw_frame(0, samples)))
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "midnight.csv"
+            export_samples_csv(analysis, csv_path)
+            with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.reader(handle))
+        self.assertEqual(rows[1][0], "23:59:59.800000")
+        self.assertTrue(rows[-1][0].startswith("+1d 00:00:00."))
+        self.assertAlmostEqual(float(rows[1][1]), 0.0, places=6)
+
+    def test_cli_writes_csv_beside_the_log(self):
+        samples = np.full(256, 1000, dtype=np.int16)
+        text = join_lines(
+            [
+                log_line("09:15:01.230", quality_frame(0, 0)),
+                log_line("09:15:01.730", raw_frame(500, samples)),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            log_path = folder / "demo.txt"
+            log_path.write_text(text, encoding="utf-8")
+            csv_path = folder / "chosen.csv"
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "analyze.py"), str(log_path), "--csv", str(csv_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("估算", proc.stdout)
+            self.assertIn("0.22", proc.stdout)
+            self.assertNotIn("0.2197", proc.stdout)
+            self.assertIn(str(csv_path), proc.stdout)
+            with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.reader(handle))
+            self.assertEqual(rows[1][0], "09:15:01.730000")
+            self.assertEqual(rows[1][4], "1000")
+            default = subprocess.run(
+                [sys.executable, str(ROOT / "analyze.py"), str(log_path), "--csv"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(default.returncode, 0, default.stderr)
+            self.assertTrue((folder / "demo_samples.csv").is_file())
 
 
 if __name__ == "__main__":
