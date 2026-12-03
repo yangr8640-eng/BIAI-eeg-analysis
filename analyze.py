@@ -26,7 +26,7 @@ def _utf8_stdio() -> None:
 def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
     try:
-        from biai_eeg import analyze_log, format_summary, save_plot
+        from biai_eeg import analyze_log, export_samples_csv, format_summary, save_plot
     except ImportError as exc:
         print(
             "缺少依赖。请在本文件夹执行：pip install -r requirements.txt",
@@ -44,6 +44,17 @@ def main(argv: list[str] | None = None) -> int:
         "-o",
         "--output",
         help="图片路径。省略时写到日志旁边，文件名为 <原名>_eeg.png",
+    )
+    parser.add_argument(
+        "--csv",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help=(
+            "导出每个采样点。省略路径时写到日志旁边，文件名为 <原名>_samples.csv。"
+            "含原始码值和估算微伏，时间来自日志。"
+        ),
     )
     args = parser.parse_args(argv)
     path = Path(args.log)
@@ -69,14 +80,24 @@ def main(argv: list[str] | None = None) -> int:
             print(f"无法解析的十六进制行：{analysis.n_bad_hex}。", file=sys.stderr)
         return 1
 
+    csv_note: str | None = None
+    if args.csv is not None:
+        csv_out = Path(args.csv) if args.csv else path.with_name(path.stem + "_samples.csv")
+        try:
+            export_samples_csv(analysis, csv_out)
+        except OSError as exc:
+            print(f"CSV 保存失败：{exc}", file=sys.stderr)
+            return 1
+        csv_note = str(csv_out)
+
     out = Path(args.output) if args.output else path.with_name(path.stem + "_eeg.png")
     try:
         save_plot(analysis, out)
     except OSError as exc:
-        print(format_summary(analysis))
+        print(format_summary(analysis, csv_path=csv_note))
         print(f"图保存失败：{exc}", file=sys.stderr)
         return 1
-    print(format_summary(analysis, plot_path=str(out)))
+    print(format_summary(analysis, plot_path=str(out), csv_path=csv_note))
     return 0
 
 

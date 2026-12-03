@@ -23,5 +23,8 @@ Desktop.ini
 *.npy
 *.txt
 !requirements.txt
+*.csv
+*.xlsx
+*.xls
 captures/
 docs-incoming/

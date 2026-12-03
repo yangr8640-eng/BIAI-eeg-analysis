@@ -10,7 +10,8 @@ A frame is ``A5 5A | LEN uint16be | CMD | SEQ | payload | CRC16``. LEN counts
 from CMD up to but not including the CRC. CRC-16/CCITT-FALSE
 (``binascii.crc_hqx``, init ``0xFFFF``) covers the bytes from LEN through the
 payload and is stored big-endian. Only CRC-ok frames are returned. Samples
-stay in raw code units.
+stay in raw code units. The live window draws those codes. It does not apply
+the offline estimated-microvolt scale.
 """
 
 from __future__ import annotations
