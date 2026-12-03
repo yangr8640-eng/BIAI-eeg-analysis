@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .parser import CLIP_ABS, FLAT_STD, FS, QUALITY_MATCH_MS, Analysis, concat_samples
-from .scale import counts_to_estimated_uv, estimated_uv_per_count
+from .scale import counts_to_amplified_volts
 from .spectrum import MARKER_HZ, compute_spectrum
 
 
@@ -106,30 +106,19 @@ def format_summary(
         lines.append(f"图：{plot_path}")
     if csv_path:
         lines.append(
-            f"样本 CSV：{csv_path}（原始码值和估算微伏；时间来自日志，不是程序运行时刻）"
+            f"样本 CSV：{csv_path}（原始码值和放大后电压，单位伏特；时间来自日志，不是程序运行时刻）"
         )
     return "\n".join(lines)
 
 
 def _estimate_lines(analysis: Analysis) -> list[str]:
-    """State the uncalibrated scale and the peak in both units.
-
-    The per-count figure is shown to two decimals (about 0.22). A longer
-    rounding is not an official coefficient and is not printed.
-    """
-    per_count = estimated_uv_per_count()
+    """State post-gain volts and the peak in both units."""
     peak = max(float(np.max(np.abs(pkt.samples))) for pkt in analysis.raw_packets)
-    peak_uv = float(counts_to_estimated_uv(peak))
+    peak_v = float(counts_to_amplified_volts(peak))
     return [
+        "放大后电压（伏特）：原始码值 * 1.8 / 4096。这是经电路放大后的电压，单位是伏。",
         (
-            "估算微伏（未标定）：原始码值 * (1.8/4096) / 2000 * 1e6"
-            f"，约 {per_count:.2f} 微伏/码。"
-            "数据手册和协议没有正式的微伏系数；"
-            "1.8 V 没有写成 ADC 参考，增益按约 2000 倍估算。"
-            "这个数不能当作已经标定的电压。"
-        ),
-        (
-            f"波形峰值：|码值| {peak:.0f}，约 {peak_uv:.1f} 微伏（估算）。"
+            f"波形峰值：|码值| {peak:.0f}，约 {peak_v:.2f} 伏。"
             "质量、频谱和削顶仍按原始码值计算。"
         ),
     ]

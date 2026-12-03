@@ -13,10 +13,10 @@ Frames are taken only from the front of a receive block. A short block that
 starts with A5 5A is stitched with following lines that do not themselves
 start with A5 5A. A header is never searched for at a non-zero offset.
 Only CRC-ok frames supply quality or waveform samples. Samples stay in raw
-code units. Estimated microvolts are a separate, uncalibrated display scale
-applied by the offline summary, plot, and CSV export. They are not applied
-in this parser. Clipping, flatness, quality, and the spectrum stay on the
-raw counts.
+code units. Post-amplification volts (count * 1.8 / 4096) are a display
+scale applied by the offline summary, plot, CSV export, and live window.
+They are not applied in this parser. Clipping, flatness, quality, and the
+spectrum stay on the raw counts.
 """
 
 from __future__ import annotations

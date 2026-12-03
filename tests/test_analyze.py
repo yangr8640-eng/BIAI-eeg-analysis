@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import binascii
 import csv
 import re
@@ -20,7 +21,7 @@ if str(ROOT) not in sys.path:
 from biai_eeg.export import export_samples_csv
 from biai_eeg.parser import analyze_log, analyze_text
 from biai_eeg.plot import build_figure, find_cjk_font
-from biai_eeg.scale import counts_to_estimated_uv, estimated_uv_per_count
+from biai_eeg.scale import amplified_volts_per_count, counts_to_amplified_volts
 from biai_eeg.spectrum import compute_spectrum
 from biai_eeg.summary import format_summary
 
@@ -247,7 +248,7 @@ class ParserTests(unittest.TestCase):
         self.assertNotAlmostEqual(float(result.raw_packets[0].samples[0]), 1000 * 0.2197, places=3)
         self.assertNotAlmostEqual(
             float(result.raw_packets[0].samples[0]),
-            counts_to_estimated_uv(1000),
+            counts_to_amplified_volts(1000),
             places=3,
         )
 
@@ -408,9 +409,11 @@ class ParserTests(unittest.TestCase):
         self.assertIn("32 Hz 附近", summary)
         self.assertIn("50 Hz 附近", summary)
         self.assertIn("100 Hz 附近", summary)
-        self.assertIn("估算微伏（未标定）", summary)
-        self.assertIn("约 0.22 微伏/码", summary)
-        self.assertIn("波形峰值：|码值| 2047", summary)
+        self.assertIn("放大后电压（伏特）", summary)
+        self.assertIn("原始码值 * 1.8 / 4096", summary)
+        self.assertIn("波形峰值：|码值| 2047，约 0.90 伏", summary)
+        self.assertNotIn("估算微伏", summary)
+        self.assertNotIn("0.22", summary)
         self.assertIn("仍按原始码值计算", summary)
         self.assertNotIn("241", summary)
         self.assertNotIn("219", summary)
@@ -505,13 +508,13 @@ class PlotAndCliTests(unittest.TestCase):
             ydata = np.asarray(line.get_ydata(), dtype=float)
             if ydata.size >= 2 and np.allclose(ydata, ydata[0]):
                 rails.append(float(ydata[0]))
-        rail = float(counts_to_estimated_uv(2047))
+        rail = float(counts_to_amplified_volts(2047))
         self.assertTrue(any(np.isclose(level, rail) for level in rails))
         self.assertTrue(any(np.isclose(level, -rail) for level in rails))
         self.assertFalse(any(np.isclose(level, 2047) or np.isclose(level, -2047) for level in rails))
-        self.assertTrue(any("Estimated uV" in item for item in texts))
-        self.assertTrue(any("not calibrated" in item for item in texts))
-        self.assertTrue(any("1.8/4096" in item for item in texts))
+        self.assertTrue(any("Post-gain voltage" in item for item in texts))
+        self.assertTrue(any("1.8 / 4096" in item for item in texts))
+        self.assertFalse(any("uV" in item or "微伏" in item for item in texts))
         self.assertNotIn("0.2197", "\n".join(texts))
         series = []
         for line in wave_axis.lines:
@@ -520,7 +523,7 @@ class PlotAndCliTests(unittest.TestCase):
                 series.append(ydata)
         raw_peak = max(float(np.max(np.abs(pkt.samples))) for pkt in analysis.raw_packets)
         drawn_peak = max(float(np.nanmax(np.abs(values))) for values in series)
-        self.assertAlmostEqual(drawn_peak, float(counts_to_estimated_uv(raw_peak)), places=5)
+        self.assertAlmostEqual(drawn_peak, float(counts_to_amplified_volts(raw_peak)), places=5)
         self.assertGreater(raw_peak, 100)
         self.assertLess(drawn_peak, raw_peak / 2)
         spectrum = compute_spectrum(np.concatenate([pkt.samples for pkt in analysis.raw_packets]))
@@ -535,7 +538,7 @@ class PlotAndCliTests(unittest.TestCase):
                 break
         self.assertIsNotNone(plotted)
         self.assertTrue(np.allclose(plotted, expected))
-        scaled = counts_to_estimated_uv(
+        scaled = counts_to_amplified_volts(
             np.concatenate([pkt.samples for pkt in analysis.raw_packets])
         )
         scaled_spectrum = compute_spectrum(scaled)
@@ -555,8 +558,8 @@ class PlotAndCliTests(unittest.TestCase):
         finally:
             plot_mod.find_cjk_font = original
         self.assertTrue(any("信号质量" in item for item in texts))
-        self.assertTrue(any("估算微伏（未标定）" in item for item in texts))
-        self.assertTrue(any("1.8/4096" in item for item in texts))
+        self.assertTrue(any("放大后电压（伏特）" in item for item in texts))
+        self.assertTrue(any("1.8 / 4096" in item for item in texts))
         self.assertTrue(any("没有 CRC 通过的波形" in item for item in texts))
 
     def test_cli_writes_summary_and_plot(self):
@@ -581,7 +584,10 @@ class PlotAndCliTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("质量 0：出现", proc.stdout)
             self.assertIn("削顶", proc.stdout)
-            self.assertIn("估算微伏", proc.stdout)
+            self.assertIn("放大后电压", proc.stdout)
+            self.assertIn("伏特", proc.stdout)
+            self.assertNotIn("微伏", proc.stdout)
+            self.assertNotIn("0.22", proc.stdout)
             self.assertNotIn("0.2197", proc.stdout)
             png = folder / "demo_eeg.png"
             self.assertTrue(png.is_file())
@@ -657,41 +663,49 @@ class PlotAndCliTests(unittest.TestCase):
         for phrase in ("__pycache__", ".venv", "venv/", "*.png", "*.txt", "*.csv", "docs-incoming"):
             self.assertIn(phrase, gitignore)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("估算微伏 = 原始码值 * (1.8 / 4096) / 2000 * 1e6", readme)
+        self.assertIn("放大后电压（伏特） = 原始码值 * 1.8 / 4096", readme)
         self.assertIn("10 84", readme)
         self.assertIn("526", readme)
         self.assertIn("--csv", readme)
-        self.assertIn("未标定", readme)
-        self.assertIn("65.1", readme)
-        self.assertIn("大约 0.22 微伏/点，估算", readme)
-        self.assertIn("假设", readme)
-        self.assertIn("大约 ±450 微伏", readme)
+        self.assertIn("大约 ±0.90 伏", readme)
+        self.assertNotIn("0.22 微伏", readme)
+        self.assertNotIn("1e6", readme)
+        self.assertNotIn("/ 2000", readme)
         self.assertNotIn("纵轴是原始码值，没有换成微伏", readme)
         gui = (ROOT / "biai_eeg" / "gui.py").read_text(encoding="utf-8")
-        self.assertIn("估算微伏（假设，未标定）", gui)
-        self.assertIn("大约 {estimated_uv_per_count():.2f} 微伏/点，估算", gui)
+        self.assertIn("放大后电压（伏特）", gui)
+        self.assertIn("码值 * 1.8 / 4096，经电路放大，单位伏特", gui)
+        self.assertNotIn("估算微伏", gui)
+        self.assertNotIn("0.22", gui)
         self.assertNotIn("+2047", gui)
         self.assertNotIn("-2048", gui)
         self.assertNotIn("0.2197", gui)
+        gui_doc = ast.get_docstring(ast.parse(gui))
+        self.assertIn("115200 8N1", gui_doc)
+        self.assertIn("Strings are Simplified Chinese", gui_doc)
 
 
 class ScaleAndExportTests(unittest.TestCase):
-    def test_formula_divides_by_gain_and_reports_microvolts(self):
-        factor = (1.8 / 4096) / 2000 * 1e6
-        self.assertAlmostEqual(estimated_uv_per_count(), factor)
-        self.assertEqual(f"{estimated_uv_per_count():.2f}", "0.22")
-        self.assertEqual(counts_to_estimated_uv(0), 0.0)
-        self.assertAlmostEqual(counts_to_estimated_uv(4096), (1.8 / 2000) * 1e6)
-        amplified_volts = 1000 * 1.8 / 4096
-        estimated = counts_to_estimated_uv(1000)
-        self.assertNotAlmostEqual(estimated, amplified_volts, places=3)
-        self.assertAlmostEqual(estimated, amplified_volts / 2000 * 1e6)
-        self.assertAlmostEqual(counts_to_estimated_uv(-2048), -counts_to_estimated_uv(2048))
-        values = counts_to_estimated_uv(np.array([0.0, 1000.0, np.nan]))
+    def test_formula_is_post_gain_volts(self):
+        factor = 1.8 / 4096
+        self.assertAlmostEqual(amplified_volts_per_count(), factor)
+        self.assertEqual(counts_to_amplified_volts(0), 0.0)
+        self.assertAlmostEqual(counts_to_amplified_volts(4096), 1.8)
+        volts = counts_to_amplified_volts(1000)
+        self.assertAlmostEqual(volts, 1000 * 1.8 / 4096)
+        self.assertEqual(f"{counts_to_amplified_volts(2047):.2f}", "0.90")
+        self.assertEqual(f"{counts_to_amplified_volts(-2047):.2f}", "-0.90")
+        old_microvolts = 1000 * (1.8 / 4096) / 2000 * 1e6
+        self.assertNotAlmostEqual(volts, old_microvolts, places=0)
+        self.assertAlmostEqual(counts_to_amplified_volts(-2048), -counts_to_amplified_volts(2048))
+        values = counts_to_amplified_volts(np.array([0.0, 1000.0, np.nan]))
         self.assertTrue(np.isnan(values[2]))
-        self.assertAlmostEqual(float(values[1]), estimated)
+        self.assertAlmostEqual(float(values[1]), volts)
         source = (ROOT / "biai_eeg" / "scale.py").read_text(encoding="utf-8")
         self.assertNotIn("0.2197", source)
+        self.assertNotIn("1e6", source)
+        self.assertNotIn("2000", source)
+        self.assertIn("1.8 / 4096", source)
         export_source = (ROOT / "biai_eeg" / "export.py").read_text(encoding="utf-8")
         self.assertNotIn("time.time", export_source)
 
@@ -713,7 +727,7 @@ class ScaleAndExportTests(unittest.TestCase):
                 rows = list(csv.reader(handle))
         self.assertEqual(
             rows[0],
-            ["日志时间", "相对秒", "包序号", "点序号", "原始码值", "估算微伏"],
+            ["日志时间", "相对秒", "包序号", "点序号", "原始码值", "放大后电压（伏特）"],
         )
         self.assertEqual(len(rows), 1 + 512)
         self.assertEqual(rows[1][0], "09:15:01.730000")
@@ -721,7 +735,7 @@ class ScaleAndExportTests(unittest.TestCase):
         self.assertEqual(rows[1][2], "0")
         self.assertEqual(rows[1][3], "0")
         self.assertEqual(rows[1][4], "1000")
-        self.assertAlmostEqual(float(rows[1][5]), counts_to_estimated_uv(1000), places=5)
+        self.assertAlmostEqual(float(rows[1][5]), counts_to_amplified_volts(1000), places=5)
         self.assertAlmostEqual(float(rows[2][1]) - float(rows[1][1]), 1 / 512, places=6)
         self.assertAlmostEqual(float(rows[1][1]), 0.5, places=6)
         self.assertEqual(rows[257][2], "1")
@@ -763,8 +777,10 @@ class ScaleAndExportTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("估算", proc.stdout)
-            self.assertIn("0.22", proc.stdout)
+            self.assertIn("放大后电压", proc.stdout)
+            self.assertIn("1.8 / 4096", proc.stdout)
+            self.assertNotIn("微伏", proc.stdout)
+            self.assertNotIn("0.22", proc.stdout)
             self.assertNotIn("0.2197", proc.stdout)
             self.assertIn(str(csv_path), proc.stdout)
             with csv_path.open(encoding="utf-8-sig", newline="") as handle:

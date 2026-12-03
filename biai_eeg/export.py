@@ -1,6 +1,6 @@
 """CSV export of decoded waveform samples.
 
-Each row keeps the raw count and the estimated microvolt value. The clock
+Each row keeps the raw count and the post-amplification voltage in volts. The clock
 is the serial-assistant timestamp on the log line that starts the frame.
 Samples inside the packet are spaced at 1/512 s from that stamp. Nothing
 here uses the clock of the program that reads the file.
@@ -14,9 +14,9 @@ from pathlib import Path
 import numpy as np
 
 from .parser import FS, Analysis
-from .scale import counts_to_estimated_uv
+from .scale import counts_to_amplified_volts
 
-_HEADER = ("日志时间", "相对秒", "包序号", "点序号", "原始码值", "估算微伏")
+_HEADER = ("日志时间", "相对秒", "包序号", "点序号", "原始码值", "放大后电压（伏特）")
 
 
 def export_samples_csv(analysis: Analysis, path: Path | str) -> Path:
@@ -31,7 +31,7 @@ def export_samples_csv(analysis: Analysis, path: Path | str) -> Path:
             count = int(packet.samples.size)
             offsets = np.arange(count, dtype=np.float64) / float(FS)
             stamps = float(packet.ts) + offsets
-            microvolts = counts_to_estimated_uv(packet.samples)
+            volts = counts_to_amplified_volts(packet.samples)
             for index in range(count):
                 writer.writerow(
                     [
@@ -40,7 +40,7 @@ def export_samples_csv(analysis: Analysis, path: Path | str) -> Path:
                         packet_index,
                         index,
                         int(round(float(packet.samples[index]))),
-                        f"{float(microvolts[index]):.6f}",
+                        f"{float(volts[index]):.6f}",
                     ]
                 )
     return path
