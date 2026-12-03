@@ -28,7 +28,7 @@ from biai_eeg.serial_link import (
     sort_ports,
 )
 from biai_eeg.stream import StreamDecoder, encode_frame
-from biai_eeg.scale import counts_to_estimated_uv, estimated_uv_per_count
+from biai_eeg.scale import counts_to_amplified_volts
 from biai_eeg.wave import (
     COUNT_RAIL,
     RAIL_NEG,
@@ -340,17 +340,17 @@ class WaveTests(unittest.TestCase):
         self.assertGreater(geom.rail_pos_y - top, 0.05 * geom.plot_height)
         self.assertGreater(bottom - geom.rail_neg_y, 0.05 * geom.plot_height)
         self.assertEqual(COUNT_RAIL, 2047.0)
-        self.assertAlmostEqual(RAIL_POS, float(counts_to_estimated_uv(2047)))
-        self.assertAlmostEqual(RAIL_NEG, float(counts_to_estimated_uv(-2047)))
-        self.assertAlmostEqual(Y_LIMIT, float(counts_to_estimated_uv(2500)))
+        self.assertAlmostEqual(RAIL_POS, float(counts_to_amplified_volts(2047)))
+        self.assertAlmostEqual(RAIL_NEG, float(counts_to_amplified_volts(-2047)))
+        self.assertAlmostEqual(Y_LIMIT, float(counts_to_amplified_volts(2500)))
         self.assertGreater(Y_LIMIT, RAIL_POS)
-        self.assertLess(RAIL_POS, 500)
-        self.assertEqual(rail_tick_label(2047), "+450")
-        self.assertEqual(rail_tick_label(-2047), "-450")
-        self.assertEqual(
-            f"大约 {estimated_uv_per_count():.2f} 微伏/点，估算",
-            "大约 0.22 微伏/点，估算",
-        )
+        self.assertLess(RAIL_POS, 2.0)
+        self.assertGreater(RAIL_POS, 0.5)
+        self.assertEqual(rail_tick_label(2047), "+0.90")
+        self.assertEqual(rail_tick_label(-2047), "-0.90")
+        gui = (ROOT / "biai_eeg" / "gui.py").read_text(encoding="utf-8")
+        self.assertIn("码值 * 1.8 / 4096，经电路放大，单位伏特", gui)
+        self.assertNotIn("估算微伏", gui)
 
     def test_spike_at_the_rail_is_kept(self):
         samples = np.zeros(2000, dtype=np.float64)
@@ -487,10 +487,9 @@ class GuiTests(unittest.TestCase):
             self.assertIn(rail_tick_label(-2047), texts)
             self.assertNotIn("+2047", texts)
             self.assertNotIn("-2048", texts)
-            self.assertEqual(window.wave_scale.cget("text"), "大约 0.22 微伏/点，估算")
-            self.assertIn("假设", window.wave_title.cget("text"))
-            self.assertIn("未标定", window.wave_title.cget("text"))
-            self.assertIn("估算微伏", window.wave_title.cget("text"))
+            self.assertEqual(window.wave_scale.cget("text"), "码值 * 1.8 / 4096，经电路放大，单位伏特")
+            self.assertEqual(window.wave_title.cget("text"), "放大后电压（伏特）")
+            self.assertNotIn("估算微伏", window.wave_title.cget("text"))
             self.assertEqual(len(window.canvas.find_withtag("rail")), 2)
 
             window.session.feed(quality_frame(0, 25))

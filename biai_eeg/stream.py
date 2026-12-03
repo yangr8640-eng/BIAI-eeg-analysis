@@ -11,7 +11,7 @@ from CMD up to but not including the CRC. CRC-16/CCITT-FALSE
 (``binascii.crc_hqx``, init ``0xFFFF``) covers the bytes from LEN through the
 payload and is stored big-endian. Only CRC-ok frames are returned. Samples
 stay in raw code units. The live window converts a copy of those counts to
-estimated microvolts when it draws. Quality and clipping stay on the counts.
+post-amplification volts when it draws. Quality and clipping stay on the counts.
 """
 
 from __future__ import annotations

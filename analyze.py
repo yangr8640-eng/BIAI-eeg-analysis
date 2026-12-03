@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="PATH",
         help=(
             "导出每个采样点。省略路径时写到日志旁边，文件名为 <原名>_samples.csv。"
-            "含原始码值和估算微伏，时间来自日志。"
+            "含原始码值和放大后电压（伏特），时间来自日志。"
         ),
     )
     args = parser.parse_args(argv)

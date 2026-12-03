@@ -1,10 +1,10 @@
-"""Map a raw-code window onto a scrolling waveform in estimated microvolts.
+"""Map a raw-code window onto a scrolling waveform in post-gain volts.
 
-Callers pass raw counts. This module converts them with the shared
-electrode-side estimate before placing the trace. The vertical range stays
-fixed at the estimate of ±2500 counts, so the clip rails stay on screen
-even when the trace is near zero. Both rails are the estimate of ±2047
-counts (the clipping threshold), not a calibrated voltage.
+Callers pass raw counts. This module converts them with
+``volts = count * 1.8 / 4096`` before placing the trace. The vertical range
+stays fixed at the voltage of ±2500 counts, so the clip rails stay on screen
+even when the trace is near zero. Both rails are the voltage of ±2047
+counts (about ±0.90 V), which is the clipping threshold.
 """
 
 from __future__ import annotations
@@ -14,14 +14,14 @@ from dataclasses import dataclass
 import numpy as np
 
 from .parser import FS
-from .scale import counts_to_estimated_uv
+from .scale import counts_to_amplified_volts
 
 # View limits in raw counts. The drawn coordinates are the estimate of these.
 COUNT_Y_LIMIT = 2500.0
 COUNT_RAIL = 2047.0
-Y_LIMIT = float(counts_to_estimated_uv(COUNT_Y_LIMIT))
-RAIL_POS = float(counts_to_estimated_uv(COUNT_RAIL))
-RAIL_NEG = float(counts_to_estimated_uv(-COUNT_RAIL))
+Y_LIMIT = float(counts_to_amplified_volts(COUNT_Y_LIMIT))
+RAIL_POS = float(counts_to_amplified_volts(COUNT_RAIL))
+RAIL_NEG = float(counts_to_amplified_volts(-COUNT_RAIL))
 MARGIN_LEFT = 58
 MARGIN_RIGHT = 16
 MARGIN_TOP = 12
@@ -65,15 +65,17 @@ def decimate_minmax(values: np.ndarray, max_points: int) -> np.ndarray:
 
 
 def rail_tick_label(counts: float) -> str:
-    """Rounded estimated microvolts for one axis tick.
+    """Two-decimal post-gain volts for one axis tick.
 
-    The rounding is for the label (about ±450 at ±2047 counts). It is not
-    a second conversion coefficient.
+    ±2047 counts are about ±0.90 V. The label is that product.
     """
-    rounded = int(round(float(counts_to_estimated_uv(counts))))
-    if rounded > 0:
-        return f"+{rounded}"
-    return str(rounded)
+    volts = float(counts_to_amplified_volts(counts))
+    text = f"{abs(volts):.2f}"
+    if volts > 0:
+        return f"+{text}"
+    if volts < 0:
+        return f"-{text}"
+    return "0.00"
 
 
 def build_wave(
@@ -85,8 +87,7 @@ def build_wave(
 ) -> WaveGeometry:
     """Place raw-count samples in a window of ``capacity`` points, newest at the right.
 
-    The returned coordinates are estimated microvolts, using the same
-    uncalibrated scale as the offline plot.
+    The returned coordinates are post-amplification volts (count * 1.8 / 4096).
     """
     plot_left = MARGIN_LEFT
     plot_top = MARGIN_TOP
@@ -96,7 +97,7 @@ def build_wave(
     rail_neg_y = _y(RAIL_NEG, plot_top, plot_height)
     zero_y = _y(0.0, plot_top, plot_height)
     ticks = _time_ticks(capacity, fs, plot_left, plot_width)
-    values = counts_to_estimated_uv(np.asarray(samples, dtype=np.float64))
+    values = counts_to_amplified_volts(np.asarray(samples, dtype=np.float64))
     if values.size == 0:
         empty = np.array([], dtype=np.float64)
         return WaveGeometry(

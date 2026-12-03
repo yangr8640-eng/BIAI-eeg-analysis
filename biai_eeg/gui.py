@@ -1,7 +1,7 @@
 """Desktop window: pick a serial port, then watch quality and the waveform.
 
-The waveform axis is the shared estimated microvolt scale. It is labeled as
-an assumption, not a calibration. Samples in the session stay raw counts.
+The waveform axis is post-amplification voltage in volts: count * 1.8 / 4096.
+Samples in the session stay raw counts.
 Strings are Simplified Chinese. The port is opened at 115200 8N1 and only
 read. Nothing is written to the device.
 """
@@ -18,7 +18,6 @@ from .demo_stream import demo_bytes
 from .live import CONNECTED, DEMO, DISCONNECTED, ERROR, LiveSession, LiveSnapshot
 from .parser import FS
 from .quality_style import LEGEND
-from .scale import estimated_uv_per_count
 from .serial_link import SerialLink, explain_open_error, list_serial_ports
 from .wave import COUNT_RAIL, build_wave, rail_tick_label
 
@@ -219,7 +218,7 @@ class LiveWindow:
         tk.Label(heading, text="串口脑电", bg=BG, fg=INK, font=self.title_font).pack(anchor="w")
         tk.Label(
             heading,
-            text="连接眼镜后查看信号质量和估算微伏波形。",
+            text="连接眼镜后查看信号质量和放大后电压。",
             bg=BG,
             fg=MUTED,
             font=self.font,
@@ -316,12 +315,12 @@ class LiveWindow:
         header = tk.Frame(wave_card, bg=CARD)
         header.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 0))
         self.wave_title = tk.Label(
-            header, text="估算微伏（假设，未标定）", bg=CARD, fg=INK, font=self.section_font,
+            header, text="放大后电压（伏特）", bg=CARD, fg=INK, font=self.section_font,
         )
         self.wave_title.pack(side="left")
         self.wave_scale = tk.Label(
             header,
-            text=f"大约 {estimated_uv_per_count():.2f} 微伏/点，估算",
+            text="码值 * 1.8 / 4096，经电路放大，单位伏特",
             bg=CARD,
             fg=MUTED,
             font=self.small_font,
@@ -538,7 +537,7 @@ class LiveWindow:
             canvas.create_text(
                 x0 + geom.plot_width / 2,
                 geom.plot_top + geom.plot_height / 2,
-                text="连接后显示估算波形",
+                text="连接后显示放大后电压",
                 fill=MUTED,
                 font=self.font,
                 tags="dyn",
