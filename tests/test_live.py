@@ -555,6 +555,13 @@ class GuiTests(unittest.TestCase):
 
 
 class PackagingTests(unittest.TestCase):
+    def test_gui_module_parses(self):
+        import ast
+
+        for name in ("biai_eeg/gui.py", "live_gui.py"):
+            path = ROOT / name
+            ast.parse(path.read_text(encoding="utf-8"), filename=name)
+
     def test_help_does_not_open_a_window(self):
         proc = subprocess.run(
             [sys.executable, str(ROOT / "live_gui.py"), "--help"],

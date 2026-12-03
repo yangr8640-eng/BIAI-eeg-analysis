@@ -2,8 +2,6 @@
 
 The waveform axis is the shared estimated microvolt scale. It is labeled as
 an assumption, not a calibration. Samples in the session stay raw counts.
-"""
-
 Strings are Simplified Chinese. The port is opened at 115200 8N1 and only
 read. Nothing is written to the device.
 """
