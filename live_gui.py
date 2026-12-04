@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
     parser = argparse.ArgumentParser(
         prog="live_gui.py",
-        description="打开临时固件的串口脑电窗口，实时查看信号质量和原始波形。",
+        description="实时查看串口脑电波形和信号质量，录制并保存 CSV 和波形图。",
     )
     parser.add_argument(
         "--demo",

@@ -1,14 +1,16 @@
-"""In-memory state for the live quality number and the scrolling waveform."""
+"""Session state for the live display and its optional disk recording."""
 
 from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from .parser import CLIP_ABS, FLAT_STD, FS
 from .quality_style import QualityAppearance, quality_appearance
+from .recording import Recording
 from .stream import QualityFrame, RawFrame, StreamDecoder
 
 WINDOW_SECONDS = 4.0
@@ -37,6 +39,8 @@ class LiveSnapshot:
     latest_flat: bool
     total_samples: int
     capacity: int
+    recording_samples: int | None = None
+    recording_error: str | None = None
 
 
 class LiveSession:
@@ -64,6 +68,7 @@ class LiveSession:
         self.last_error: str | None = None
         self.state = IDLE
         self._failed = False
+        self._recording: Recording | None = None
         self._lock = threading.Lock()
 
     def feed(self, data: bytes) -> None:
@@ -81,11 +86,31 @@ class LiveSession:
                     self._append_unlocked(event.samples)
                     self.n_raw += 1
                     self.latest_flat = bool(float(np.std(event.samples)) < FLAT_STD)
+                    if self._recording is not None:
+                        self._recording.append(event, self.quality)
+
+    def start_recording(self, parent: Path | str) -> Path:
+        with self._lock:
+            if self._recording is not None:
+                raise RuntimeError("已有录制正在进行。")
+            if self.state not in (CONNECTED, DEMO):
+                raise RuntimeError("请先连接串口。")
+            self._recording = Recording(parent, demo=self.state == DEMO)
+            return self._recording.directory
+
+    def stop_recording(self) -> Recording | None:
+        """Detach at a frame boundary so finalizing cannot hold up new input."""
+        with self._lock:
+            recording = self._recording
+            self._recording = None
+            return recording
 
     def begin(self, port: str) -> None:
         """Clear the trace before a new port starts reading."""
-        self.decoder.reset()
         with self._lock:
+            if self._recording is not None:
+                raise RuntimeError("请先结束上一段录制。")
+            self.decoder.reset()
             self.values.fill(0.0)
             self.pos = 0
             self.filled = 0
@@ -136,6 +161,7 @@ class LiveSession:
         with self._lock:
             samples = self._ordered_unlocked()
             quality = self.quality
+            recording = self._recording
             if samples.size:
                 n_clip = int(np.count_nonzero(np.abs(samples) >= CLIP_ABS))
             else:
@@ -156,6 +182,8 @@ class LiveSession:
                 latest_flat=self.latest_flat,
                 total_samples=self.total_samples,
                 capacity=self.capacity,
+                recording_samples=None if recording is None else recording.n_samples,
+                recording_error=None if recording is None else recording.error,
             )
 
     def _append_unlocked(self, samples: np.ndarray) -> None:

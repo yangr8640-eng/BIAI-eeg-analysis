@@ -1,4 +1,4 @@
-"""Desktop window: pick a serial port, then watch quality and the waveform.
+"""Desktop window to view and record the serial waveform.
 
 The waveform axis is the shared estimated microvolt scale. It is labeled as
 an assumption, not a calibration. Samples in the session stay raw counts.
@@ -12,12 +12,14 @@ import sys
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
-from tkinter import ttk
+from concurrent.futures import Future, ThreadPoolExecutor
+from tkinter import filedialog, messagebox, ttk
 
 from .demo_stream import demo_bytes
 from .live import CONNECTED, DEMO, DISCONNECTED, ERROR, LiveSession, LiveSnapshot
 from .parser import FS
 from .quality_style import LEGEND
+from .recording import Recording
 from .scale import estimated_uv_per_count
 from .serial_link import SerialLink, explain_open_error, list_serial_ports
 from .wave import COUNT_RAIL, build_wave, rail_tick_label
@@ -131,6 +133,9 @@ class LiveWindow:
         self._after: str | None = None
         self._demo_stop: threading.Event | None = None
         self._demo_thread: threading.Thread | None = None
+        self._export_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eeg-export")
+        self._saving: tuple[Recording, Future[bool]] | None = None
+        self._closing = False
         self._ports = []
         self.family = pick_font(root)
         self.font = (self.family, 11)
@@ -151,6 +156,9 @@ class LiveWindow:
         self._schedule()
 
     def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
         self._alive = False
         if self._after is not None:
             try:
@@ -160,6 +168,14 @@ class LiveWindow:
             self._after = None
         self._stop_demo()
         self.link.stop()
+        self._finish_recording()
+        if self._saving is None:
+            self._destroy()
+        else:
+            self._apply_buttons(self.session.snapshot())
+
+    def _destroy(self) -> None:
+        self._export_pool.shutdown(wait=False)
         try:
             self.root.destroy()
         except tk.TclError:
@@ -172,6 +188,12 @@ class LiveWindow:
         self._apply_metrics(snap)
         self._apply_wave(snap)
         self._apply_buttons(snap)
+        if snap.recording_samples is not None and (
+            snap.recording_error or snap.state not in (CONNECTED, DEMO)
+        ):
+            self._finish_recording()
+        else:
+            self._apply_recording(snap)
 
     def _schedule(self) -> None:
         if not self._alive:
@@ -216,9 +238,24 @@ class LiveWindow:
 
         heading = tk.Frame(body, bg=BG)
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", padx=22, pady=(18, 0))
-        tk.Label(heading, text="串口脑电", bg=BG, fg=INK, font=self.title_font).pack(anchor="w")
+        controls = tk.Frame(heading, bg=BG)
+        controls.pack(side="right")
+        self.record_btn = ClickButton(
+            controls, "开始录制", self._toggle_recording,
+            bg=TEAL, fg="white", active_bg=TEAL_DARK, font=self.font,
+        )
+        self.record_btn.configure(width=14)
+        self.record_btn.pack(side="right")
+        self.record_status = tk.Label(
+            controls, text="CSV + PNG", bg=BG, fg=MUTED, font=self.small_font,
+            justify="right", wraplength=290,
+        )
+        self.record_status.pack(side="right", padx=(0, 10))
+        introduction = tk.Frame(heading, bg=BG)
+        introduction.pack(side="left")
+        tk.Label(introduction, text="串口脑电", bg=BG, fg=INK, font=self.title_font).pack(anchor="w")
         tk.Label(
-            heading,
+            introduction,
             text="连接眼镜后查看信号质量和估算微伏波形。",
             bg=BG,
             fg=MUTED,
@@ -379,7 +416,7 @@ class LiveWindow:
             self.desc.configure(text="尚未选择端口")
 
     def _connect(self) -> None:
-        if self._demo or self.link.running:
+        if self._closing or self._demo or self.link.running:
             return
         port = self.port_var.get().strip()
         if not port:
@@ -408,7 +445,7 @@ class LiveWindow:
         self.refresh()
 
     def _disconnect(self) -> None:
-        if self._demo:
+        if self._closing or self._demo:
             return
         self.link.stop()
         if self.session.snapshot().state == CONNECTED:
@@ -417,6 +454,68 @@ class LiveWindow:
 
     def _on_serial_error(self, message: str) -> None:
         self.session.fail(message)
+
+    def _toggle_recording(self) -> None:
+        if self._closing or self._saving is not None:
+            return
+        snap = self.session.snapshot()
+        if snap.recording_samples is not None:
+            self._finish_recording()
+            return
+        if snap.state not in (CONNECTED, DEMO):
+            return
+        folder = filedialog.askdirectory(parent=self.root, title="选择录制保存位置", mustexist=True)
+        if not folder or self._closing:
+            return
+        try:
+            self.session.start_recording(folder)
+        except (OSError, RuntimeError) as exc:
+            messagebox.showerror("无法开始录制", str(exc), parent=self.root)
+        self.refresh()
+
+    def _finish_recording(self) -> None:
+        recording = self.session.stop_recording()
+        if recording is None:
+            return
+        self._saving = (recording, self._export_pool.submit(recording.finish))
+        self.record_status.configure(text="正在保存 CSV 和波形图…", fg=MUTED)
+        self._apply_recording(self.session.snapshot())
+        self.root.after(50, self._check_export)
+
+    def _check_export(self) -> None:
+        if self._saving is None:
+            return
+        recording, future = self._saving
+        if not future.done():
+            self.root.after(50, self._check_export)
+            return
+        try:
+            saved = future.result()
+        except Exception as exc:
+            self.record_status.configure(text="保存未完成", fg=DANGER)
+            messagebox.showerror(
+                "保存未完成", f"录制目录\n{recording.directory}\n\n{exc}", parent=self.root,
+            )
+        else:
+            text = f"已保存 · {recording.directory.name}" if saved else "未收到波形样本"
+            self.record_status.configure(text=text, fg=TEAL if saved else MUTED)
+        self._saving = None
+        if self._closing:
+            self._destroy()
+        else:
+            self._apply_recording(self.session.snapshot())
+
+    def _apply_recording(self, snap: LiveSnapshot) -> None:
+        if self._saving is not None:
+            text, enabled = "正在保存…", False
+        elif snap.recording_samples is not None:
+            text, enabled = "停止并保存", True
+            count = snap.recording_samples
+            self.record_status.configure(text=f"录制中 · {count / FS:.1f} 秒 · {count:,} 点", fg=TEAL)
+        else:
+            text, enabled = "开始录制", snap.state in (CONNECTED, DEMO)
+        self.record_btn.configure(text=text)
+        self.record_btn.set_enabled(enabled and not self._closing)
 
     def _start_demo(self) -> None:
         self.session.mark_demo()
@@ -545,7 +644,7 @@ class LiveWindow:
             )
 
     def _apply_buttons(self, snap: LiveSnapshot) -> None:
-        if self._demo:
+        if self._closing or self._demo:
             self.connect_btn.set_enabled(False)
             self.disconnect_btn.set_enabled(False)
             self.refresh_btn.set_enabled(False)

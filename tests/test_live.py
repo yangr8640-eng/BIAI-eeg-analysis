@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import csv
+import gc
 import subprocess
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 
@@ -17,7 +21,9 @@ if str(ROOT) not in sys.path:
 
 from biai_eeg.demo_stream import DEMO_QUALITIES, demo_bytes, demo_quality
 from biai_eeg.live import CONNECTED, DEMO, DISCONNECTED, ERROR, LiveSession
+from biai_eeg.parser import FS
 from biai_eeg.quality_style import GRAY, GREEN, ORANGE, LEGEND, quality_appearance
+from biai_eeg.recording import _waveform_points
 from biai_eeg.serial_link import (
     BAUD_RATE,
     PortInfo,
@@ -328,6 +334,70 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(snap.latest_flat)
 
 
+class RecordingTests(unittest.TestCase):
+    def test_recording_outlasts_the_live_window_and_preserves_sample_order(self):
+        session = LiveSession()
+        session.begin("COM3")
+        session.mark_connected()
+        session.feed(raw_frame(0, np.full(256, -999, dtype=np.int16)))
+        packets = [np.full(256, step, dtype=np.int16) for step in range(10)]
+        packets[0][10:12] = [-2048, 2047]
+        with TemporaryDirectory() as temp:
+            directory = session.start_recording(temp)
+            session.feed(quality_frame(499, 0))
+            bad = raw_frame(499, np.full(256, 999, dtype=np.int16))
+            session.feed(bad[:-1] + bytes([bad[-1] ^ 1]))
+            for step, values in enumerate(packets):
+                frame = raw_frame((step + 1) * 500, values, seq=8 + step)
+                session.feed(frame[:30])
+                session.feed(frame[30:])
+
+            snap = session.snapshot()
+            self.assertEqual(snap.n_crc_fail, 1)
+            self.assertEqual(snap.samples.size, FS * 4)
+            self.assertEqual(snap.recording_samples, 2560)
+            self.assertTrue((directory / "samples.csv").is_file())
+            recording = session.stop_recording()
+            session.feed(raw_frame(5500, np.full(256, 999, dtype=np.int16)))
+            self.assertTrue(recording.finish())
+            self.assertEqual(recording.waveform_path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            with recording.csv_path.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(len(rows), 2560)
+            np.testing.assert_array_equal([int(row["原始码值"]) for row in rows], np.concatenate(packets))
+            self.assertEqual(rows[0]["相对秒"], "0.000000000")
+            self.assertAlmostEqual(float(rows[-1]["相对秒"]), 2559 / FS, places=8)
+            self.assertEqual(rows[0]["最近质量"], "0")
+            self.assertEqual(rows[256]["设备时间戳(ms)"], "1000")
+            self.assertEqual(rows[256]["帧序号"], "9")
+            self.assertEqual(rows[256]["点序号"], "0")
+            self.assertAlmostEqual(float(rows[10]["估算微伏"]), counts_to_estimated_uv(-2048), places=6)
+            seconds, counts = _waveform_points(recording.csv_path, recording.n_samples)
+            for index in (0, 10, 11, 2559):
+                self.assertIn(index / FS, seconds)
+            self.assertEqual(int(counts.min()), -2048)
+            self.assertEqual(int(counts.max()), 2047)
+
+    def test_empty_recording_and_png_error(self):
+        session = LiveSession()
+        session.mark_demo()
+        with TemporaryDirectory() as temp:
+            empty_path = session.start_recording(temp)
+            self.assertFalse(session.stop_recording().finish())
+            self.assertFalse(empty_path.exists())
+
+            directory = session.start_recording(temp)
+            self.assertTrue(directory.name.startswith("eeg_demo_"))
+            session.feed(demo_bytes(0))
+            recording = session.stop_recording()
+            with patch.object(recording, "_save_waveform", side_effect=OSError("test image write failure")):
+                with self.assertRaises(OSError):
+                    recording.finish()
+            self.assertTrue(recording.csv_path.is_file())
+            self.assertFalse(recording.waveform_path.exists())
+
+
 class WaveTests(unittest.TestCase):
     def test_rails_stay_inside_the_plot(self):
         geom = build_wave(np.array([]), 2048, 900, 400)
@@ -460,6 +530,10 @@ class SerialTests(unittest.TestCase):
 
 
 class GuiTests(unittest.TestCase):
+    def tearDown(self):
+        # Collect destroyed Tk widgets on the main thread before the next worker starts.
+        gc.collect()
+
     def test_window_shows_quality_color_and_rails(self):
         try:
             import tkinter as tk
@@ -538,6 +612,7 @@ class GuiTests(unittest.TestCase):
 
         window = LiveWindow(root, demo=True)
         try:
+            root.update_idletasks()
             snap = window.session.snapshot()
             self.assertEqual(snap.state, DEMO)
             self.assertFalse(snap.connected)
@@ -550,6 +625,47 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(window.port_var.get(), "")
             self.assertIn("演示不使用串口", window.desc.cget("text"))
             self.assertFalse(window.connect_btn._enabled)
+        finally:
+            window.close()
+
+    def test_recording_buttons_cancel_and_end_on_disconnect(self):
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest("tkinter is not installed")
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        from biai_eeg.gui import LiveWindow
+
+        window = LiveWindow(root)
+        try:
+            root.update_idletasks()
+            self.assertFalse(window.record_btn._enabled)
+            window.session.begin("COM3")
+            window.session.mark_connected()
+            window.refresh()
+            self.assertTrue(window.record_btn._enabled)
+            with patch("biai_eeg.gui.filedialog.askdirectory", return_value=""):
+                window.record_btn._activate()
+            self.assertIsNone(window.session.snapshot().recording_samples)
+            with TemporaryDirectory() as temp:
+                with patch("biai_eeg.gui.filedialog.askdirectory", return_value=temp):
+                    window.record_btn._activate()
+                self.assertEqual(window.record_btn.cget("text"), "停止并保存")
+                window.session.feed(demo_bytes(0))
+                window.disconnect_btn._activate()
+                self.assertEqual(window.record_btn.cget("text"), "正在保存…")
+
+                def export_done():
+                    root.update()
+                    return window._saving is None
+
+                self.assertTrue(_wait(export_done, 5))
+                self.assertIn("已保存", window.record_status.cget("text"))
+                self.assertEqual({path.name for path in Path(temp).glob("*/*")}, {"samples.csv", "waveform.png"})
+                self.assertFalse(window.record_btn._enabled)
         finally:
             window.close()
 
